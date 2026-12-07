@@ -12,7 +12,7 @@
         "MNEMOSTACK_QDRANT_URL": "http://127.0.0.1:6333",
         "MNEMOSTACK_GRAPH_URI": "bolt://127.0.0.1:7687",
         "MNEMOSTACK_GRAPH_USER": "neo4j",
-        "MNEMOSTACK_GRAPH_PASSWORD": "your-password",
+        "MNEMOSTACK_GRAPH_PASSWORD": "11111111",
         "MNEMOSTACK_GRAPH_DATABASE": "llm-kg-1",
         "MNEMOSTACK_TENANT": "llm-kg-1",
         "MNEMOSTACK_COLLECTION": "perimeter"
