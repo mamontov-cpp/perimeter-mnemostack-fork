@@ -1,0 +1,442 @@
+PERIMETER + MNEMOSTACK MCP: ИНСТРУКЦИЯ ДЛЯ LLM
+=============================================
+
+НАЗНАЧЕНИЕ
+----------
+
+perimeter_mcp_server.py — единый MCP-сервер. Отдельно подключать стандартный
+mnemostack mcp-serve не нужно.
+
+Доступны два источника знаний:
+
+1. Qdrant, коллекция "perimeter":
+   - описания сущностей из description_*.json;
+   - описания выведенных закономерностей из inferred_relations_*.json.
+
+2. Neo4j, база "llm-kg-1":
+   - классы, методы, функции, поля и файлы;
+   - связи из AST и выведенные связи между сущностями;
+   - пути CALLS, INCLUDES, HAS_METHOD, USES, CREATES и другие.
+
+Обычный tenant: "llm-kg-1".
+
+ВАЖНОЕ ОГРАНИЧЕНИЕ
+-----------------
+
+mnemostack_answer использует стандартный поиск Mnemostack и стандартный
+одношаговый graph recall. Он НЕ вызывает автоматически пользовательский
+multi-hop PerimeterGraphRetriever.
+
+Для multi-hop вопроса сначала вызови perimeter_graph_search или
+perimeter_graph_traverse, прочитай возвращённые пути и сформулируй ответ на их
+основе самостоятельно.
+
+
+ВЫБОР ИНСТРУМЕНТА
+-----------------
+
+1. mnemostack_search
+   Используй для поиска описаний и фактов по смыслу или точному имени.
+
+   Примеры вопросов:
+   - "Что делает clocki?"
+   - "Почему clocki переполняется примерно через 24 дня?"
+   - "Какие проблемы есть у преобразования кодировок?"
+   - "Что известно о BattleMapController?"
+
+2. mnemostack_answer
+   Используй, когда нужен короткий ответ с источниками на основе Qdrant и
+   стандартного одношагового graph recall. Не используй его как замену
+   явному multi-hop обходу.
+
+3. perimeter_graph_search
+   Используй, когда известна тема или примерное имя сущности и нужны её
+   связи на нескольких шагах. Инструмент сначала находит стартовые узлы,
+   затем возвращает пути в графе.
+
+   Примеры:
+   - "BattleMapController"
+   - "AIPlayer::BuildingQuant"
+   - "clocki timeout"
+   - "filesystem_entry"
+
+4. perimeter_graph_traverse
+   Используй, когда стартовая сущность известна точно. Подходит для
+   call graph, include graph, методов класса, полей, наследования и
+   обратных зависимостей.
+
+5. mnemostack_graph_query
+   Используй для простой проверки непосредственных triples по subject,
+   predicate и object. Это НЕ произвольный Cypher и НЕ multi-hop обход.
+
+6. mnemostack_health
+   Используй при ошибках, пустых результатах или подозрении, что Qdrant,
+   Ollama либо Neo4j недоступны.
+
+7. mnemostack_resolve
+   Используй для проверки ссылки на исходный документ по chunk id.
+
+
+1. ПОИСК ПО ОПИСАНИЯМ: mnemostack_search
+----------------------------------------
+
+Обязательный параметр:
+  query: string
+
+Полезные необязательные параметры:
+  limit: integer, по умолчанию 10
+  filters: object | null
+  token_budget: integer | null
+  include_trace: boolean, по умолчанию false
+
+Пример общего поиска:
+
+{
+  "query": "почему clocki перестаёт работать через 24 дня",
+  "limit": 5
+}
+
+Поиск только среди описаний сущностей:
+
+{
+  "query": "clocki",
+  "limit": 5,
+  "filters": {"record_type": "entity_description"}
+}
+
+Поиск только среди выведенных закономерностей:
+
+{
+  "query": "clock initialization division by zero",
+  "limit": 5,
+  "filters": {"record_type": "inferred_relation"}
+}
+
+Доступные metadata-поля для filters:
+  entity_name: точное имя сущности;
+  record_type: "entity_description" или "inferred_relation";
+  result_number: номер исходного JSON.
+
+Пример точного фильтра:
+
+{
+  "query": "clocki",
+  "filters": {"entity_name": "clocki"},
+  "limit": 3
+}
+
+В ответе читай:
+  results — упорядоченный список доказательств;
+  payload.source — исходный JSON;
+  payload.entity_name и record_type — тип записи;
+  degraded — реальные fallback/ошибки компонентов;
+  notes — штатные сообщения, не обязательно ошибки.
+
+Порядок results авторитетен. Не сортируй результаты заново по score.
+Score не является confidence и не сопоставим между разными вызовами.
+
+
+2. ГОТОВЫЙ ОТВЕТ: mnemostack_answer
+-----------------------------------
+
+Параметры:
+  query: string — обязательный;
+  limit: integer — обычно 10;
+  filters: object | null;
+  token_budget: integer | null.
+
+Пример:
+
+{
+  "query": "Что делает initclock и когда он вызывается?",
+  "limit": 10
+}
+
+Проверяй answer.sources, confidence, degraded и fallback_recommended.
+При низкой уверенности вызови mnemostack_search и прочитай сами доказательства.
+
+
+3. MULTI-HOP ПОИСК: perimeter_graph_search
+------------------------------------------
+
+Назначение: найти сущности по тексту запроса и вернуть связанные с ними пути.
+
+Параметры:
+  query: string — обязательный;
+  max_hops: integer — от 1 до 5, по умолчанию 2;
+  limit: integer — максимум результатов, по умолчанию 10.
+
+Пример:
+
+{
+  "query": "BattleMapController",
+  "max_hops": 2,
+  "limit": 5
+}
+
+Другой пример:
+
+{
+  "query": "AIPlayer::BuildingQuant",
+  "max_hops": 3,
+  "limit": 10
+}
+
+Поиск по имени регистронезависимый. Если короткое имя неоднозначно, retriever
+пробует другие подходящие qualified узлы. Для точного анализа лучше сразу
+использовать полное имя, например "MapEditor::BattleMapController".
+
+Результат:
+
+{
+  "ok": true,
+  "count": 1,
+  "results": [
+    {
+      "id": "perimeter-graph:...",
+      "text": "Graph path ...\nA -[CALLS]-> B",
+      "score": 1.0,
+      "payload": {
+        "type": "GraphPath",
+        "start": "MapEditor::BattleMapController",
+        "hops": 1,
+        "nodes": [],
+        "steps": []
+      }
+    }
+  ]
+}
+
+В payload.steps каждый шаг содержит:
+  from — имя исходного узла;
+  type — тип связи;
+  to — имя конечного узла.
+
+Используй steps как доказательство пути. Не выдумывай промежуточные узлы.
+
+
+4. ТОЧНЫЙ ОБХОД: perimeter_graph_traverse
+-----------------------------------------
+
+Параметры:
+  name: string — обязательный, точное или однозначно определяемое имя;
+  max_hops: integer — от 1 до 5, по умолчанию 2;
+  direction: "outgoing" | "incoming" | "both", по умолчанию "outgoing";
+  relationship_types: array<string> | null — ограничение типов связей;
+  limit: integer — максимум путей, по умолчанию 100, максимум 500.
+
+Направление:
+  outgoing — исходящие зависимости: кого вызывает start, что он включает;
+  incoming — входящие зависимости: кто вызывает или использует start;
+  both — оба направления, полезно для исследования, но даёт больше шума.
+
+Если relationship_types не указан, разрешены все типы. Для большого графа
+лучше указывать нужные типы явно.
+
+Пример: цепочка вызовов функции
+
+{
+  "name": "AIPlayer::BuildingQuant",
+  "max_hops": 4,
+  "direction": "outgoing",
+  "relationship_types": ["CALLS"],
+  "limit": 50
+}
+
+Пример: кто вызывает функцию
+
+{
+  "name": "AIPlayer::WhatToBuild",
+  "max_hops": 3,
+  "direction": "incoming",
+  "relationship_types": ["CALLS"],
+  "limit": 50
+}
+
+Пример: методы класса
+
+{
+  "name": "MapEditor::BattleMapController",
+  "max_hops": 1,
+  "direction": "outgoing",
+  "relationship_types": ["HAS_METHOD"],
+  "limit": 100
+}
+
+Пример: поля класса
+
+{
+  "name": "MapEditor::BattleMapController",
+  "max_hops": 1,
+  "direction": "outgoing",
+  "relationship_types": ["HAS_FIELD"],
+  "limit": 100
+}
+
+Пример: какие классы создаёт класс
+
+{
+  "name": "AIPlayer",
+  "max_hops": 2,
+  "direction": "outgoing",
+  "relationship_types": ["CREATES"],
+  "limit": 50
+}
+
+Пример: наследование
+
+{
+  "name": "AIPlayer",
+  "max_hops": 3,
+  "direction": "outgoing",
+  "relationship_types": ["EXTENDS"],
+  "limit": 20
+}
+
+Пример: include-зависимости файла
+
+{
+  "name": "D:\\Projects\\Perimeter\\Perimeter\\Source\\AI\\AiBuilding.cpp",
+  "max_hops": 3,
+  "direction": "outgoing",
+  "relationship_types": ["INCLUDES"],
+  "limit": 100
+}
+
+Для File-узлов используй полное имя файла из графа. Если оно неизвестно,
+сначала вызови perimeter_graph_search с именем файла и посмотри найденные
+payload.nodes.
+
+Пример: чтение и запись полей
+
+{
+  "name": "AIPlayer::WhatToBuild",
+  "max_hops": 1,
+  "direction": "outgoing",
+  "relationship_types": ["READS_FIELD", "WRITES_FIELD"],
+  "limit": 50
+}
+
+Успешный ответ:
+
+{
+  "ok": true,
+  "start": {"name": "AIPlayer::BuildingQuant", "labels": ["Function"]},
+  "paths": [
+    {
+      "hops": 2,
+      "nodes": [],
+      "steps": [
+        {"from": "A", "type": "CALLS", "to": "B"},
+        {"from": "B", "type": "CALLS", "to": "C"}
+      ]
+    }
+  ]
+}
+
+Ошибка:
+
+{
+  "ok": false,
+  "error": "..."
+}
+
+При "Entity not found" проверь имя через perimeter_graph_search.
+При "Ambiguous entity" выбери одно из предложенных qualified имён.
+
+
+ПОЛЕЗНЫЕ ТИПЫ СВЯЗЕЙ
+-------------------
+
+CALLS / INVOKES                 — вызов функций или взаимодействие классов;
+INCLUDES                       — файл включает другой файл;
+HAS_METHOD                     — класс содержит метод;
+HAS_FIELD                      — класс содержит поле;
+READS_FIELD / WRITES_FIELD     — функция читает или изменяет поле класса;
+CREATES / INSTANTIATES         — создание экземпляра;
+USES / REFERENCES              — использование типа или сущности;
+EXTENDS / INHERITS_FROM        — наследование;
+IMPLEMENTS / IMPLEMENTS_INTERFACE — реализация интерфейса;
+DEFINED_IN                     — функция или класс определены в файле;
+IMPLEMENTED_IN                 — класс имеет реализацию в файле;
+TRANSFORMS                     — преобразование типа через функцию;
+CONSUMES / PRODUCES            — потребление или создание потокового значения;
+THROWS / HANDLES               — выброс или обработка исключения;
+PART_OF / BELONGS_TO           — принадлежность namespace/компоненту.
+
+В графе также могут быть пользовательские типы из dump_relations_*.json.
+Их можно передавать в relationship_types так же, например:
+
+{
+  "name": "clocki",
+  "relationship_types": ["CLOCK_INT32_MILLISECONDS_WRAP"],
+  "max_hops": 1,
+  "direction": "outgoing"
+}
+
+
+ПРОСТЫЕ TRIPLES: mnemostack_graph_query
+---------------------------------------
+
+Параметры:
+  subject: string | null;
+  predicate: string | null;
+  obj: string | null;
+  as_of: string | null;
+  limit: integer, по умолчанию 50.
+
+Пример:
+
+{
+  "subject": "AIPlayer",
+  "predicate": "HAS_METHOD",
+  "limit": 50
+}
+
+Используй этот инструмент только для непосредственных связей. Для цепочек
+вызови perimeter_graph_traverse.
+
+
+РЕКОМЕНДУЕМЫЕ СТРАТЕГИИ ОТВЕТА
+------------------------------
+
+Вопрос "Что делает X?":
+1. mnemostack_search с query="X".
+2. При необходимости perimeter_graph_traverse для DEFINED_IN/HAS_METHOD.
+3. Ответ опирается на текст описания и найденные связи.
+
+Вопрос "Как X вызывает Y?" или "Какая цепочка вызовов?":
+1. perimeter_graph_traverse от X, CALLS, outgoing, max_hops=3 или 4.
+2. Если стартовое имя неизвестно — perimeter_graph_search.
+3. Покажи путь в формате A -[CALLS]-> B -[CALLS]-> C.
+
+Вопрос "Кто вызывает X?":
+1. perimeter_graph_traverse от X, CALLS, incoming.
+2. Не используй outgoing для этого вопроса.
+
+Вопрос "Какие файлы связаны с X?":
+1. DEFINED_IN и IMPLEMENTED_IN для сущности;
+2. INCLUDES для файла;
+3. При необходимости mnemostack_search по имени исходного файла.
+
+Вопрос "Какие известные ошибки или особенности у X?":
+1. mnemostack_search по X и проблеме;
+2. filters.record_type="inferred_relation" для выведенных закономерностей;
+3. Проверь пользовательские связи в Neo4j, если нужна структура.
+
+
+ПРАВИЛА НАДЁЖНОСТИ
+------------------
+
+- Не считай отсутствие пути доказательством отсутствия связи. Возможны
+  ограничения max_hops, limit, неполный AST или ошибки парсинга.
+- Не выдумывай связи, которых нет в payload.steps.
+- Не считай score confidence.
+- При degraded или ошибках сообщай об этом, если это влияет на ответ.
+- Для неоднозначных имён используй qualified имя с namespace/классом.
+- Начинай с max_hops=1 или 2. Увеличивай до 3–5 только для цепочек.
+- Ограничивай relationship_types, чтобы не получать большие unrelated пути.
+- Не используй инструменты записи (remember, invalidate, graph_add_triple)
+  без явного запроса пользователя.
+- При недоступности сервисов вызови mnemostack_health и сообщи конкретный
+  неработающий компонент.

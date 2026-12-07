@@ -1,0 +1,22 @@
+{
+  "mcpServers": {
+    "perimeter": {
+      "command": "D:\\SDKs\\Python310\\python.exe",
+      "args": ["E:\\Projects\\mnemostack\\perimeter_mcp_server.py"],
+      "env": {
+        "NO_PROXY": "127.0.0.1,localhost",
+        "MNEMOSTACK_PROVIDER": "ollama",
+        "MNEMOSTACK_LLM_PROVIDER": "ollama",
+        "MNEMOSTACK_EMBEDDING_MODEL": "nomic-embed-text",
+        "MNEMOSTACK_LLM_MODEL": "llama3.2:3b",
+        "MNEMOSTACK_QDRANT_URL": "http://127.0.0.1:6333",
+        "MNEMOSTACK_GRAPH_URI": "bolt://127.0.0.1:7687",
+        "MNEMOSTACK_GRAPH_USER": "neo4j",
+        "MNEMOSTACK_GRAPH_PASSWORD": "your-password",
+        "MNEMOSTACK_GRAPH_DATABASE": "llm-kg-1",
+        "MNEMOSTACK_TENANT": "llm-kg-1",
+        "MNEMOSTACK_COLLECTION": "perimeter"
+      }
+    }
+  }
+}
