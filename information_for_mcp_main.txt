@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "perimeter": {
+      "command": "D:\\SDKs\\Python310\\python.exe",
+      "args": ["E:\\Projects\\mnemostack\\run_perimeter_mcp.py"]
+    }
+  }
+}
