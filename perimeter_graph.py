@@ -1,4 +1,5 @@
 import hashlib
+import json
 import re
 from typing import Any
 
@@ -116,6 +117,9 @@ class PerimeterGraph:
         for row in rows:
             unique.setdefault(row["name"], row)
         matches = list(unique.values())
+        exact_matches = [row for row in matches if row["name"].lower() == lowered]
+        if exact_matches:
+            return exact_matches[0]
         if not matches:
             raise EntityNotFoundError(f"Entity not found: {name}")
         if len(matches) > 1:
@@ -326,8 +330,6 @@ class PerimeterGraphRetriever(Retriever):
 
 
 def json_key(tenant: str, start: str, steps: list[dict]) -> str:
-    import json
-
     return json.dumps([tenant, start, steps], ensure_ascii=False, sort_keys=True)
 
 

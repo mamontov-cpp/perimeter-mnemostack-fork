@@ -440,3 +440,286 @@ PART_OF / BELONGS_TO           — принадлежность namespace/ком
   без явного запроса пользователя.
 - При недоступности сервисов вызови mnemostack_health и сообщи конкретный
   неработающий компонент.
+
+
+
+ИНСТРУМЕНТЫ ДЛЯ FEATURE-ЗАДАЧ
+=============================
+
+Эти инструменты объединяют Qdrant и Neo4j и уменьшают число ручных вызовов.
+Используй их для анализа feature, оценки последствий и получения готового
+контекста кода.
+
+
+1. perimeter_feature_context
+----------------------------
+
+Назначение: собрать стартовый контекст для новой feature или задачи
+программирования. Ищет описания в Qdrant и выполняет multi-hop поиск по графу.
+
+Параметры:
+  feature: string — описание задачи;
+  max_hops: integer — от 1 до 5, по умолчанию 3;
+  limit: integer — от 1 до 20, по умолчанию 5;
+  token_budget: integer — ориентировочный бюджет, по умолчанию 6000,
+    минимум 1000.
+
+Пример:
+
+{
+  "feature": "Добавить экспорт battle map в PNG",
+  "max_hops": 3,
+  "limit": 5,
+  "token_budget": 6000
+}
+
+Что возвращает:
+  concepts — описания из Qdrant;
+  candidate_entities — возможные классы/функции/файлы;
+  candidate_files — файлы, которые стоит открыть;
+  similar_implementations — похожие реализации;
+  dependencies — найденные связи;
+  assets — связанные ресурсы;
+  risks — известные ограничения и проблемы;
+  tests — найденные тестовые файлы;
+  evidence — текстовые graph paths;
+  truncated — были ли отброшены данные для уменьшения контекста;
+  token_estimate — оценка итогового размера.
+
+Приоритет при уменьшении бюджета отдаётся сохранению кандидатов и рисков.
+Если исходный набор слишком велик, часть dependencies/evidence может быть
+удалена. Не считай отсутствие записи доказательством её отсутствия в проекте.
+
+Используй этот инструмент ПЕРЕД чтением файлов и составлением плана. Для
+уточнения вызывай perimeter_entity_card и perimeter_impact_analysis.
+
+
+2. perimeter_entity_card
+------------------------
+
+Назначение: получить карточку одной сущности за один вызов.
+
+Параметры:
+  name: string — точное или однозначно определяемое имя;
+  include_methods: boolean — включить methods/fields, по умолчанию true;
+  max_related: integer — ограничение neighbourhood, по умолчанию 100,
+    максимум 500.
+
+Пример:
+
+{
+  "name": "MapEditor::BattleMapController",
+  "include_methods": true,
+  "max_related": 200
+}
+
+Возвращает:
+  entity — разрешённое имя и labels;
+  descriptions — описания из Qdrant;
+  relations — связи, сгруппированные по типу;
+  methods — HAS_METHOD, если include_methods=true;
+  fields — HAS_FIELD, если include_methods=true;
+  files — связанные File-узлы;
+  related_entities — соседние сущности.
+
+Если точное имя узла существует, оно имеет приоритет над совпадениями по
+суффиксу. Например, AIPlayer выбирается вместо AIPlayer::AIPlayer.
+
+
+3. perimeter_impact_analysis
+----------------------------
+
+Назначение: оценить последствия изменения сущности.
+
+Параметры:
+  name: string — изменяемая сущность;
+  change: string — необязательное описание изменения;
+  max_hops: integer — от 1 до 5, по умолчанию 4.
+
+Пример:
+
+{
+  "name": "BattleMapController::saveToCurrentPath",
+  "change": "изменить формат сохранения",
+  "max_hops": 4
+}
+
+Возвращает:
+  direct_callers — входящие CALLS на расстоянии 1;
+  transitive_callers — входящие CALLS на расстоянии >1;
+  called_dependencies — исходящие CALLS;
+  affected_classes и affected_files;
+  affected_assets;
+  state_dependencies — READS_FIELD/WRITES_FIELD/READS_CONFIG/WRITES_CONFIG;
+  risks — найденные inferred_relation;
+  descriptions;
+  tests_to_run — найденные test-файлы.
+
+Пустой tests_to_run не означает, что тестов в проекте точно нет: это означает
+только, что связанные тесты не были найдены в графе.
+
+
+4. perimeter_call_chain
+-----------------------
+
+Назначение: найти путь между двумя известными сущностями, а не весь graph
+neighbourhood.
+
+Параметры:
+  from_name: string — стартовая сущность;
+  to_name: string — целевая сущность;
+  max_hops: integer — от 1 до 5, по умолчанию 5;
+  relationship_types: array<string> | null — по умолчанию ["CALLS"];
+  limit: integer — максимум путей, по умолчанию 10, максимум 100.
+
+Пример:
+
+{
+  "from_name": "AIPlayer::BuildingQuant",
+  "to_name": "AIPlayer::WhatToBuild",
+  "max_hops": 2,
+  "relationship_types": ["CALLS"],
+  "limit": 5
+}
+
+Возвращает start, target и paths. Каждый path содержит hops, nodes и steps.
+Если paths пуст, возможны отсутствие пути, слишком маленький max_hops или
+ограничение relationship_types. Не делай вывод об отсутствии связи без
+дополнительной проверки.
+
+
+ВЫБОР НОВЫХ ИНСТРУМЕНТОВ ВМЕСТО СТАРЫХ
+--------------------------------------
+
+Нужен стартовый контекст feature:
+  perimeter_feature_context, а не несколько независимых поисков.
+
+Нужна информация об одной сущности:
+  perimeter_entity_card, а не отдельные HAS_METHOD/HAS_FIELD/описания.
+
+Нужно оценить, что сломается при изменении:
+  perimeter_impact_analysis.
+
+Нужен путь от A к B:
+  perimeter_call_chain, а не полный perimeter_graph_traverse.
+
+Нужны все связи узла или другие relationship_types:
+  по-прежнему используй perimeter_graph_traverse.
+
+Нужен готовый ответ по описаниям:
+  mnemostack_answer. Для multi-hop доказательств сначала вызови Perimeter tools.
+
+
+
+ИНСТРУМЕНТЫ ПРОВЕРКИ И РЕСУРСОВ
+===============================
+
+
+1. perimeter_verification_context
+---------------------------------
+
+Назначение: собрать контекст для проверки изменений кода. Используй после
+perimeter_impact_analysis или перед запуском тестов.
+
+Параметр:
+  entities: array<string> — от 1 до 10 имён изменённых сущностей.
+
+Пример:
+
+{
+  "entities": [
+    "AIPlayer::BuildingQuant",
+    "AIPlayer::WhatToBuild"
+  ]
+}
+
+Возвращает:
+  entities — разрешённые имена;
+  linked_tests — явные TESTS/COVERS/VERIFIED_BY/REGRESSION_FOR связи;
+  candidate_test_files — File-узлы с "test" в имени;
+  test_descriptions — описания, которые могут относиться к проверке;
+  build_context — cpp, project, includes и defines из solution.json;
+  manual_scenarios — рекомендуемые ручные проверки;
+  risks — найденные inferred_relation.
+
+ВАЖНО:
+- candidate_test_files — только кандидаты по имени файла, а не доказанные тесты
+  для конкретной сущности. Не называй их покрытием сущности.
+- manual_scenarios — эвристические рекомендации, а не существующие тесты.
+  Каждая рекомендация имеет heuristic=true.
+- Пустой linked_tests означает отсутствие явных связей в графе, а не обязательное
+  отсутствие тестов в проекте.
+- build_context берётся из D:\Projects\Perimeter\Perimeter\Source\solution.json
+  и присутствует только для файлов, найденных через DEFINED_IN/IMPLEMENTED_IN.
+
+Используй build_context для выбора Visual Studio target и compiler flags, а не
+как доказательство, что текущая конфигурация собирается без ошибок.
+
+
+2. perimeter_asset_context
+--------------------------
+
+Назначение: показать ресурс и связанные с ним файлы, код, операции и правила
+контент-системы.
+
+Параметры:
+  path: string — полный путь, виртуальный путь или однозначное имя ресурса;
+  max_hops: integer — от 1 до 5, по умолчанию 2;
+  limit: integer — ограничение neighbourhood, по умолчанию 200,
+    максимум 500.
+
+Пример для игрового ресурса:
+
+{
+  "path": "content_list.txt",
+  "max_hops": 2,
+  "limit": 100
+}
+
+Пример для файла исходного кода:
+
+{
+  "path": "D:\\Projects\\Perimeter\\Perimeter\\Source\\AI\\AiBuilding.cpp",
+  "max_hops": 1,
+  "limit": 100
+}
+
+Возвращает:
+  asset — разрешённый узел;
+  real_path — путь, если он абсолютный;
+  virtual_path — исходное имя, если оно не абсолютное;
+  references — все найденные связи;
+  loads — LOADS_ASSET;
+  saves — SAVES_ASSET;
+  deletes — DELETES_ASSET;
+  registrations — REGISTERS_ASSET;
+  overlays — OVERRIDES_ASSET/REPLACES_CONTENT/MOD_RESOURCE_OVERLAY;
+  includes — INCLUDES;
+  related_files — связанные File-узлы;
+  descriptions — описания из Qdrant;
+  content_rules — inferred_relation и правила контент-системы.
+
+Если точное имя не найдено, инструмент ищет частичные совпадения. При нескольких
+кандидатах возвращается ошибка Ambiguous asset: уточни путь или выбери один из
+предложенных вариантов. Пустой loads/saves/overlays не доказывает отсутствие
+операции в коде — это означает лишь отсутствие соответствующих связей в графе.
+
+
+ВЫБОР ИНСТРУМЕНТА
+-----------------
+
+Нужно понять, какие тесты и проверки выполнить:
+  perimeter_verification_context.
+
+Нужны include paths, definitions или Visual Studio project для файла:
+  perimeter_verification_context, поле build_context.
+
+Нужно найти, кто загружает/сохраняет ресурс:
+  perimeter_asset_context, поля loads/saves/references.
+
+Нужны mod overlays и правила content root:
+  perimeter_asset_context, поля overlays/content_rules.
+
+Нужны только include-зависимости файла:
+  perimeter_asset_context с max_hops=1 и полем includes, либо
+  perimeter_graph_traverse с relationship_types=["INCLUDES"].
