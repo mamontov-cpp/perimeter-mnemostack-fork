@@ -1,6 +1,7 @@
 import argparse
 import json
 from collections import Counter
+from itertools import islice
 from pathlib import Path
 
 from mnemostack import IngestItem, Ingestor
@@ -45,6 +46,58 @@ def input_items(root: Path):
                         "result_number": number,
                     },
                 )
+
+    descriptions_for_ids = root.parent / "descriptions_for_ids.json"
+    if descriptions_for_ids.is_file():
+        objects = json.loads(descriptions_for_ids.read_text(encoding="utf-8"))
+        if not isinstance(objects, list):
+            raise ValueError(f"Expected a JSON array in {descriptions_for_ids}")
+        for index, obj in enumerate(objects):
+            name = str(obj["name"]).strip()
+            description = str(obj["description"]).strip()
+            if not name or not description:
+                raise ValueError(
+                    f"Empty name or description in {descriptions_for_ids} at index {index}"
+                )
+            yield IngestItem(
+                text=f"{name}\n\n{description}",
+                source="descriptions_for_ids.json",
+                offset=index,
+                metadata={
+                    "entity_name": name,
+                    "record_type": "id_description",
+                },
+            )
+
+
+def batches(items, size: int):
+    iterator = iter(items)
+    while batch := list(islice(iterator, size)):
+        yield batch
+
+
+def index_records(ingestor: Ingestor, root: Path, progress_interval: int = 50) -> tuple[int, int, int]:
+    total = sum(1 for _ in input_items(root))
+    print(f"Chunks to index: {total}", flush=True)
+    processed = 0
+    upserted = 0
+    failed = 0
+    for batch in batches(input_items(root), progress_interval):
+        stats = ingestor.ingest(batch)
+        processed += stats.seen
+        upserted += stats.upserted
+        failed += stats.failed
+        remaining = max(0, total - processed)
+        print(
+            f"Progress: {processed}/{total} processed; {remaining} remaining; "
+            f"{upserted} upserted; {failed} failed",
+            flush=True,
+        )
+    print(
+        f"Completed: {processed} processed; {upserted} upserted; {failed} failed",
+        flush=True,
+    )
+    return processed, upserted, failed
 
 
 def main() -> int:
@@ -92,8 +145,7 @@ def main() -> int:
         batch_size=args.batch_size,
         tenant=args.tenant,
     )
-    stats = ingestor.ingest(input_items(root))
-    print(stats)
+    index_records(ingestor, root)
     return 0
 
 

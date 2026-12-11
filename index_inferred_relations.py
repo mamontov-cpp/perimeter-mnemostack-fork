@@ -11,10 +11,44 @@ from mnemostack.graph.factory import make_graph_store
 DEFAULT_RESULTS = Path(r"D:\Projects\Perimeter\Perimeter\results")
 DEFAULT_DATABASE = "llm-kg-1"
 DEFAULT_TENANT = "llm-kg-1"
+ENTITY_TYPES = {
+    "shell_galogram_table": "DataArray",
+    "shell_galogram_texture": "PathString",
+    "_sqsh_cursors": "DataArray",
+    "activeObjectSymbol": "Struct",
+    "eventSymbols": "DataArray",
+    "sPopupTexture": "PathString",
+    "progress_texture": "PathString",
+    "mainMenuMusic": "PathString",
+    "sMessagesPromptFile": "PathString",
+    "_sqsh_controls": "DataArray",
+    "sqshImage": "Struct",
+    "cameraExplodingPrm": "Struct",
+    "missionDifficultyPostfix": "DataArray",
+    "mutation_times": "DataArray",
+    "DrawTypeRadeon9700": "Class",
+    "DrawTypeGeforce3": "Class",
+    "DrawTypeRadeon8500": "Class",
+    "DrawTypeGeforceFX": "Class",
+    "VS9700ObjectScene": "ShaderWrapper",
+    "VSChaos": "ShaderWrapper",
+    "bSupportTableFog": "Field",
+    "Option_ShadowMapSelf4x4": "Option",
+    "VSGeforceFXObjectSceneLight": "ShaderWrapper",
+    "cVisGeneric": "Class",
+    "gb_VisGeneric": "GlobalVariable",
+    "terVisGeneric": "GlobalVariable",
+}
 
 
 def entity_type(name: str) -> str:
     name = name.strip()
+    if "\\" in name or "/" in name:
+        return "File"
+    if name.startswith("UNIT_ATTRIBUTE_"):
+        return "EnumValue"
+    if name in ENTITY_TYPES:
+        return ENTITY_TYPES[name]
     if re.match(r"^ter[A-Z]", name):
         return "Class"
     if "::" in name:
@@ -30,22 +64,28 @@ def result_number(path: Path) -> int:
 
 
 def relation_triple(relation: dict, path: Path) -> dict:
-    subject = str(relation["entity1"]).strip()
-    obj = str(relation["entity2"]).strip()
-    predicate = str(relation["type"]).strip()
+    subject = str(relation.get("entity1") or relation.get("enitity1") or "").strip()
+    obj = str(relation.get("entity2") or "").strip()
+    predicate = str(relation.get("type") or "").strip()
     if not subject or not predicate or not obj:
         raise ValueError(f"Empty relationship field in {path}")
 
+    if path.name == "enum_relations.json":
+        properties = {"source": path.name}
+    else:
+        properties = {
+            "source": f"results/{path.name}",
+            "result_number": result_number(path),
+        }
     return {
         "subject": subject,
         "predicate": predicate,
         "obj": obj,
-        "subject_label": entity_type(subject),
+        "subject_label": (
+            "EnumValue" if path.name == "enum_relations.json" else entity_type(subject)
+        ),
         "obj_label": entity_type(obj),
-        "properties": {
-            "source": f"results/{path.name}",
-            "result_number": result_number(path),
-        },
+        "properties": properties,
     }
 
 
@@ -65,7 +105,49 @@ def load_triples(root: Path) -> list[dict]:
                 triple["obj_label"],
             )
             unique.setdefault(key, triple)
+
+    enum_path = root.parent / "enum_relations.json"
+    if enum_path.is_file():
+        relations = json.loads(enum_path.read_text(encoding="utf-8"))
+        if not isinstance(relations, list):
+            raise ValueError(f"Expected a JSON array in {enum_path}")
+        for relation in relations:
+            triple = relation_triple(relation, enum_path)
+            key = (
+                triple["subject"],
+                triple["subject_label"],
+                triple["predicate"],
+                triple["obj"],
+                triple["obj_label"],
+            )
+            unique.setdefault(key, triple)
     return list(unique.values())
+
+
+def index_relationships(store, triples: list[dict], tenant: str, progress_interval: int = 100):
+    total = len(triples)
+    print(f"Relationships to index: {total}", flush=True)
+    errors = []
+    processed = 0
+    for start in range(0, total, progress_interval):
+        batch = [{**triple, "tenant": tenant} for triple in triples[start : start + progress_interval]]
+        batch_errors = store.add_triples(batch)
+        errors.extend(zip(batch, batch_errors, strict=False))
+        processed += len(batch)
+        failed = sum(error is not None for error in batch_errors)
+        written = len(batch) - failed
+        remaining = max(0, total - processed)
+        print(
+            f"Progress: {processed}/{total} processed; {remaining} remaining; "
+            f"{written} written; {failed} failed",
+            flush=True,
+        )
+    failed = sum(error is not None for _, error in errors)
+    print(
+        f"Completed: {processed} processed; {processed - failed} written; {failed} failed",
+        flush=True,
+    )
+    return errors
 
 
 def main() -> int:
@@ -98,13 +180,12 @@ def main() -> int:
         database=args.graph_database,
     )
     try:
-        tenant_triples = [{**triple, "tenant": args.tenant} for triple in triples]
-        errors = store.add_triples(tenant_triples)
+        errors = index_relationships(store, triples, args.tenant)
     finally:
         store.close()
 
     failed = 0
-    for triple, error in zip(triples, errors, strict=False):
+    for triple, error in errors:
         if error is not None:
             failed += 1
             print(
